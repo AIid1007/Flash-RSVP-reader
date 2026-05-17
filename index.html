@@ -1,0 +1,1766 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>FlashRead — RSVP Speed Reader</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script async src="https://cdnjs.cloudflare.com/ajax/libs/readability/0.6.0/Readability.js" onerror="console.warn('Readability.js failed to load; using manual extraction fallback.')"></script>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Literata:opsz,wght@7..72,300;7..72,400;7..72,600&family=DM+Sans:wght@400;500;600;700&display=swap');
+
+  :root {
+    --bg-primary: #0a0a0c;
+    --bg-secondary: #131318;
+    --bg-tertiary: #1a1a22;
+    --bg-surface: #22222e;
+    --text-primary: #e8e6f0;
+    --text-secondary: #9896a8;
+    --text-muted: #5a586a;
+    --orp-color: #e53e3e;
+    --accent: #e53e3e;
+    --accent-glow: rgba(229, 62, 62, 0.15);
+    --accent-dim: rgba(229, 62, 62, 0.08);
+    --border: rgba(255,255,255,0.06);
+    --border-hover: rgba(255,255,255,0.12);
+    --shadow: 0 4px 24px rgba(0,0,0,0.4);
+    --radius: 12px;
+    --radius-sm: 8px;
+    --font-display: 'JetBrains Mono', monospace;
+    --font-body: 'DM Sans', sans-serif;
+    --font-reader: 'Literata', Georgia, serif;
+    --transition: 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+
+  [data-theme="light"] {
+    --bg-primary: #f5f3f0;
+    --bg-secondary: #eae7e2;
+    --bg-tertiary: #dfdbd5;
+    --bg-surface: #fff;
+    --text-primary: #1a1a1e;
+    --text-secondary: #5a5860;
+    --text-muted: #9896a0;
+    --orp-color: #c53030;
+    --accent: #c53030;
+    --accent-glow: rgba(197, 48, 48, 0.1);
+    --accent-dim: rgba(197, 48, 48, 0.05);
+    --border: rgba(0,0,0,0.08);
+    --border-hover: rgba(0,0,0,0.15);
+    --shadow: 0 4px 24px rgba(0,0,0,0.08);
+  }
+
+  * { margin:0; padding:0; box-sizing:border-box; }
+
+  html, body {
+    height: 100%;
+    font-family: var(--font-body);
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    transition: background var(--transition), color var(--transition);
+    overflow: hidden;
+  }
+
+  /* === SCROLLBAR === */
+  ::-webkit-scrollbar { width: 5px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--text-muted); border-radius: 4px; }
+
+  /* === APP LAYOUT === */
+  #app {
+    display: flex;
+    height: 100vh;
+    width: 100vw;
+  }
+
+  /* === SIDEBAR === */
+  #sidebar {
+    width: 280px;
+    min-width: 280px;
+    background: var(--bg-secondary);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    transition: transform var(--transition), background var(--transition);
+    z-index: 100;
+  }
+
+  #sidebar.collapsed {
+    transform: translateX(-100%);
+    position: absolute;
+    height: 100%;
+  }
+
+  .sidebar-header {
+    padding: 20px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .logo {
+    font-family: var(--font-display);
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: -0.5px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .logo-dot {
+    width: 8px; height: 8px;
+    background: var(--accent);
+    border-radius: 50%;
+    box-shadow: 0 0 10px var(--accent-glow);
+    animation: pulse-dot 2s ease infinite;
+  }
+
+  @keyframes pulse-dot {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.5; }
+  }
+
+  .sidebar-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 12px;
+  }
+
+  .chapter-list { list-style: none; }
+
+  .chapter-item {
+    padding: 10px 14px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    font-size: 13px;
+    color: var(--text-secondary);
+    transition: all var(--transition);
+    margin-bottom: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .chapter-item:hover { background: var(--bg-tertiary); color: var(--text-primary); }
+  .chapter-item.active { background: var(--accent-dim); color: var(--accent); font-weight: 600; }
+
+  .sidebar-footer {
+    padding: 16px 20px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  /* === MAIN === */
+  #main {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    position: relative;
+  }
+
+  /* === TOPBAR === */
+  #topbar {
+    height: 56px;
+    padding: 0 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-secondary);
+    flex-shrink: 0;
+  }
+
+  .topbar-left { display: flex; align-items: center; gap: 12px; }
+  .topbar-right { display: flex; align-items: center; gap: 8px; }
+
+  .icon-btn {
+    width: 36px; height: 36px;
+    border: 1px solid var(--border);
+    background: var(--bg-tertiary);
+    color: var(--text-secondary);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: all var(--transition);
+    font-size: 16px;
+  }
+
+  .icon-btn:hover { border-color: var(--border-hover); color: var(--text-primary); background: var(--bg-surface); }
+  .icon-btn.active { border-color: var(--accent); color: var(--accent); background: var(--accent-dim); }
+
+  .btn {
+    padding: 8px 16px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--bg-tertiary);
+    color: var(--text-secondary);
+    cursor: pointer;
+    font-family: var(--font-body);
+    font-size: 13px;
+    font-weight: 500;
+    transition: all var(--transition);
+    display: flex; align-items: center; gap: 6px;
+  }
+
+  .btn:hover { border-color: var(--border-hover); color: var(--text-primary); }
+
+  .btn-accent {
+    background: var(--accent);
+    color: #fff;
+    border-color: var(--accent);
+  }
+  .btn-accent:hover { opacity: 0.9; color: #fff; }
+
+  .file-name {
+    font-size: 14px;
+    font-weight: 600;
+    max-width: 250px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* === READER AREA === */
+  #reader-area {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    overflow: hidden;
+  }
+
+  /* === UPLOAD SCREEN === */
+  #upload-screen {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 40px;
+    width: 100%;
+    max-width: 520px;
+  }
+
+  .upload-icon {
+    width: 80px; height: 80px;
+    border-radius: 20px;
+    background: var(--bg-tertiary);
+    border: 2px dashed var(--border-hover);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 32px;
+    margin-bottom: 24px;
+    transition: all var(--transition);
+  }
+
+  #upload-screen:hover .upload-icon,
+  .upload-icon.dragover {
+    border-color: var(--accent);
+    background: var(--accent-dim);
+  }
+
+  .upload-title {
+    font-family: var(--font-display);
+    font-size: 22px;
+    font-weight: 700;
+    margin-bottom: 8px;
+  }
+
+  .upload-sub {
+    font-size: 14px;
+    color: var(--text-secondary);
+    margin-bottom: 28px;
+    line-height: 1.6;
+  }
+
+  .upload-actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+
+  .upload-btn {
+    padding: 12px 24px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    cursor: pointer;
+    font-family: var(--font-body);
+    font-size: 14px;
+    font-weight: 600;
+    transition: all var(--transition);
+    display: flex; align-items: center; gap: 8px;
+  }
+
+  .upload-btn:hover { border-color: var(--accent); background: var(--accent-dim); }
+  .upload-btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .upload-btn.primary:hover { opacity: 0.9; }
+
+  #file-input { display: none; }
+
+  .text-paste-area {
+    width: 100%;
+    margin-top: 16px;
+    display: none;
+  }
+
+  .text-paste-area.visible { display: block; }
+
+  .text-paste-area textarea {
+    width: 100%;
+    height: 140px;
+    padding: 14px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+    font-family: var(--font-body);
+    font-size: 13px;
+    resize: vertical;
+    transition: border var(--transition);
+  }
+
+  .text-paste-area textarea:focus { outline: none; border-color: var(--accent); }
+
+  .text-paste-area .btn { margin-top: 10px; }
+
+  /* URL Input */
+  .url-input-area {
+    width: 100%;
+    margin-top: 16px;
+    display: none;
+  }
+
+  .url-input-area.visible { display: block; }
+
+  .url-input-row {
+    display: flex;
+    gap: 8px;
+  }
+
+  .url-input-row input[type="text"] {
+    flex: 1;
+    padding: 12px 14px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+    font-family: var(--font-body);
+    font-size: 13px;
+    transition: border var(--transition);
+    min-width: 0;
+  }
+
+  .url-input-row input[type="text"]:focus { outline: none; border-color: var(--accent); }
+  .url-input-row input[type="text"]::placeholder { color: var(--text-muted); }
+
+  .url-status {
+    margin-top: 10px;
+    font-size: 12px;
+    color: var(--text-muted);
+    display: none;
+  }
+
+  .url-status.visible { display: block; }
+  .url-status.error { color: var(--accent); }
+
+  .url-fallback {
+    margin-top: 12px;
+    padding: 14px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: var(--bg-tertiary);
+    display: none;
+  }
+
+  .url-fallback.visible { display: block; }
+
+  .url-fallback p {
+    font-size: 12px;
+    color: var(--text-secondary);
+    margin-bottom: 10px;
+    line-height: 1.5;
+  }
+
+  .url-fallback textarea {
+    width: 100%;
+    height: 120px;
+    padding: 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font-family: var(--font-body);
+    font-size: 13px;
+    resize: vertical;
+  }
+
+  .url-fallback textarea:focus { outline: none; border-color: var(--accent); }
+  .url-fallback .btn { margin-top: 8px; }
+
+  /* === RSVP DISPLAY === */
+  #rsvp-screen { display: none; width: 100%; height: 100%; flex-direction: column; }
+  #rsvp-screen.visible { display: flex; }
+  #upload-screen.hidden { display: none; }
+
+  .rsvp-display {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    user-select: none;
+    position: relative;
+  }
+
+  .rsvp-focus-container {
+    position: relative;
+    width: 100%;
+    max-width: 700px;
+    text-align: center;
+  }
+
+  .rsvp-guide {
+    position: relative;
+    padding: 30px 0;
+  }
+
+  .rsvp-guide::before {
+    content: '▼';
+    position: absolute;
+    top: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    color: var(--accent);
+    font-size: 10px;
+    opacity: 0.6;
+  }
+
+  .rsvp-guide::after {
+    content: '▲';
+    position: absolute;
+    bottom: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    color: var(--accent);
+    font-size: 10px;
+    opacity: 0.6;
+  }
+
+  .rsvp-word-container {
+    font-family: var(--font-reader);
+    font-size: clamp(32px, 7vw, 56px);
+    font-weight: 400;
+    letter-spacing: 1px;
+    min-height: 80px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1.2;
+  }
+
+  .rsvp-word {
+    display: inline-flex;
+    position: relative;
+  }
+
+  .rsvp-word .before-orp { color: var(--text-primary); }
+  .rsvp-word .orp-char { color: var(--orp-color); font-weight: 700; }
+  .rsvp-word .after-orp { color: var(--text-primary); }
+
+  /* Peek mode */
+  .peek-container {
+    margin-top: 20px;
+    font-family: var(--font-reader);
+    font-size: 15px;
+    color: var(--text-muted);
+    line-height: 1.8;
+    max-width: 600px;
+    min-height: 50px;
+    text-align: center;
+    transition: opacity var(--transition);
+  }
+
+  .peek-container.hidden { opacity: 0; pointer-events: none; }
+  .peek-container .peek-current { color: var(--text-secondary); font-weight: 600; }
+
+  /* === CONTROLS === */
+  .controls-bar {
+    padding: 16px 20px;
+    border-top: 1px solid var(--border);
+    background: var(--bg-secondary);
+    flex-shrink: 0;
+  }
+
+  .controls-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+
+  .controls-row:last-child { margin-bottom: 0; }
+
+  .play-btn {
+    width: 48px; height: 48px;
+    border-radius: 50%;
+    background: var(--accent);
+    color: #fff;
+    border: none;
+    cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 18px;
+    transition: all var(--transition);
+    box-shadow: 0 2px 16px var(--accent-glow);
+  }
+
+  .play-btn:hover { transform: scale(1.08); }
+  .play-btn:active { transform: scale(0.95); }
+
+  .skip-btn {
+    width: 36px; height: 36px;
+    border-radius: 50%;
+    border: 1px solid var(--border);
+    background: var(--bg-tertiary);
+    color: var(--text-secondary);
+    cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 13px;
+    transition: all var(--transition);
+  }
+
+  .skip-btn:hover { border-color: var(--border-hover); color: var(--text-primary); }
+
+  /* WPM */
+  .wpm-control {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: var(--bg-tertiary);
+    padding: 6px 14px;
+    border-radius: 20px;
+    border: 1px solid var(--border);
+  }
+
+  .wpm-label {
+    font-family: var(--font-display);
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--accent);
+    min-width: 70px;
+    text-align: center;
+  }
+
+  .wpm-btn {
+    width: 24px; height: 24px;
+    border-radius: 50%;
+    border: 1px solid var(--border);
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 14px;
+    font-weight: 700;
+    transition: all var(--transition);
+  }
+
+  .wpm-btn:hover { color: var(--text-primary); border-color: var(--border-hover); }
+
+  /* Progress */
+  .progress-container {
+    width: 100%;
+    max-width: 600px;
+    margin: 0 auto;
+  }
+
+  .progress-bar-track {
+    width: 100%;
+    height: 6px;
+    background: var(--bg-tertiary);
+    border-radius: 3px;
+    cursor: pointer;
+    position: relative;
+    overflow: visible;
+  }
+
+  .progress-bar-fill {
+    height: 100%;
+    background: var(--accent);
+    border-radius: 3px;
+    transition: width 0.1s linear;
+    position: relative;
+  }
+
+  .progress-bar-fill::after {
+    content: '';
+    position: absolute;
+    right: -5px; top: -4px;
+    width: 14px; height: 14px;
+    background: var(--accent);
+    border-radius: 50%;
+    box-shadow: 0 0 8px var(--accent-glow);
+    opacity: 0;
+    transition: opacity var(--transition);
+  }
+
+  .progress-bar-track:hover .progress-bar-fill::after { opacity: 1; }
+
+  .progress-info {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 6px;
+    font-size: 11px;
+    color: var(--text-muted);
+    font-family: var(--font-display);
+  }
+
+  /* WPM Slider row */
+  .wpm-slider-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    max-width: 600px;
+    margin: 0 auto;
+    width: 100%;
+  }
+
+  .wpm-slider-row input[type="range"] {
+    flex: 1;
+    -webkit-appearance: none;
+    appearance: none;
+    height: 4px;
+    background: var(--bg-tertiary);
+    border-radius: 2px;
+    outline: none;
+  }
+
+  .wpm-slider-row input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 16px; height: 16px;
+    border-radius: 50%;
+    background: var(--accent);
+    cursor: pointer;
+    box-shadow: 0 0 6px var(--accent-glow);
+  }
+
+  .wpm-slider-row input[type="range"]::-moz-range-thumb {
+    width: 16px; height: 16px;
+    border-radius: 50%;
+    background: var(--accent);
+    cursor: pointer;
+    border: none;
+  }
+
+  /* === TOGGLE SWITCH === */
+  .toggle-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .toggle {
+    width: 36px; height: 20px;
+    background: var(--bg-tertiary);
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    cursor: pointer;
+    position: relative;
+    transition: all var(--transition);
+  }
+
+  .toggle.on { background: var(--accent); border-color: var(--accent); }
+
+  .toggle::after {
+    content: '';
+    position: absolute;
+    top: 2px; left: 2px;
+    width: 14px; height: 14px;
+    background: #fff;
+    border-radius: 50%;
+    transition: transform var(--transition);
+  }
+
+  .toggle.on::after { transform: translateX(16px); }
+
+  /* === LOADING === */
+  .loading-overlay {
+    position: absolute; inset: 0;
+    background: var(--bg-primary);
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    z-index: 200;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--transition);
+  }
+
+  .loading-overlay.visible { opacity: 1; pointer-events: all; }
+
+  .spinner {
+    width: 36px; height: 36px;
+    border: 3px solid var(--border);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+    margin-bottom: 16px;
+  }
+
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .loading-text { font-size: 14px; color: var(--text-secondary); }
+
+  /* === MOBILE === */
+  @media (max-width: 768px) {
+    #sidebar {
+      position: fixed;
+      left: 0; top: 0; bottom: 0;
+      transform: translateX(-100%);
+      box-shadow: var(--shadow);
+    }
+    #sidebar.mobile-open { transform: translateX(0); }
+
+    .mobile-overlay {
+      position: fixed; inset: 0;
+      background: rgba(0,0,0,0.5);
+      z-index: 99;
+      display: none;
+    }
+    .mobile-overlay.visible { display: block; }
+
+    #topbar { padding: 0 12px; }
+
+    .rsvp-word-container { font-size: clamp(26px, 8vw, 48px); }
+
+    .controls-bar { padding: 12px; }
+    .controls-row { gap: 8px; }
+
+    .upload-actions { flex-direction: column; align-items: stretch; }
+    .upload-btn { justify-content: center; }
+
+    .file-name { max-width: 140px; font-size: 12px; }
+  }
+
+  /* === PEEK MODE TABS === */
+  .peek-tabs {
+    display: flex;
+    gap: 4px;
+    background: var(--bg-tertiary);
+    padding: 3px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+  }
+
+  .peek-tab {
+    padding: 4px 10px;
+    border-radius: 6px;
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    font-size: 11px;
+    font-family: var(--font-body);
+    font-weight: 500;
+    transition: all var(--transition);
+  }
+
+  .peek-tab.active { background: var(--bg-surface); color: var(--text-primary); }
+  .peek-tab:hover:not(.active) { color: var(--text-secondary); }
+
+  /* tooltip */
+  [data-tooltip] {
+    position: relative;
+  }
+  [data-tooltip]::after {
+    content: attr(data-tooltip);
+    position: absolute;
+    bottom: 110%;
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 4px 10px;
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font-size: 11px;
+    border-radius: 6px;
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.15s;
+    border: 1px solid var(--border);
+    font-family: var(--font-body);
+  }
+  [data-tooltip]:hover::after { opacity: 1; }
+
+  /* Stats panel */
+  .stats-pill {
+    display: flex;
+    gap: 16px;
+    font-size: 11px;
+    color: var(--text-muted);
+    font-family: var(--font-display);
+  }
+  .stats-pill span b { color: var(--text-secondary); font-weight: 600; }
+</style>
+</head>
+<body data-theme="dark">
+
+<div id="app">
+  <!-- Mobile overlay -->
+  <div class="mobile-overlay" id="mobile-overlay" onclick="toggleSidebar()"></div>
+
+  <!-- Sidebar -->
+  <aside id="sidebar" class="collapsed">
+    <div class="sidebar-header">
+      <div class="logo"><div class="logo-dot"></div> Chapters</div>
+      <button class="icon-btn" onclick="toggleSidebar()" data-tooltip="Close">✕</button>
+    </div>
+    <div class="sidebar-body">
+      <ul class="chapter-list" id="chapter-list"></ul>
+    </div>
+    <div class="sidebar-footer">
+      <div class="stats-pill">
+        <span>Words: <b id="stat-words">0</b></span>
+        <span>ETA: <b id="stat-eta">0m</b></span>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Main -->
+  <div id="main">
+    <!-- Topbar -->
+    <div id="topbar">
+      <div class="topbar-left">
+        <button class="icon-btn" id="sidebar-toggle" onclick="toggleSidebar()" data-tooltip="Chapters">☰</button>
+        <span class="file-name" id="file-name">FlashRead</span>
+      </div>
+      <div class="topbar-right">
+        <div class="peek-tabs" id="peek-tabs" style="display:none">
+          <button class="peek-tab active" data-peek="words" onclick="setPeekMode('words')">±3 Words</button>
+          <button class="peek-tab" data-peek="sentence" onclick="setPeekMode('sentence')">Sentence</button>
+          <button class="peek-tab" data-peek="off" onclick="setPeekMode('off')">Off</button>
+        </div>
+        <button class="icon-btn" id="theme-toggle" onclick="toggleTheme()" data-tooltip="Toggle theme">◑</button>
+        <button class="icon-btn" id="reset-btn" onclick="resetReader()" data-tooltip="New file" style="display:none">↩</button>
+      </div>
+    </div>
+
+    <!-- Reader Area -->
+    <div id="reader-area">
+      <!-- Loading -->
+      <div class="loading-overlay" id="loading">
+        <div class="spinner"></div>
+        <div class="loading-text" id="loading-text">Parsing document…</div>
+      </div>
+
+      <!-- Upload Screen -->
+      <div id="upload-screen">
+        <div class="upload-icon" id="upload-icon">📖</div>
+        <div class="upload-title">Speed Read Anything</div>
+        <div class="upload-sub">
+          Drop a PDF or EPUB, paste text, or fetch from a URL.<br>
+          RSVP — one word at a time, blazing fast.
+        </div>
+        <div class="upload-actions">
+          <button class="upload-btn primary" onclick="document.getElementById('file-input').click()">
+            📁 Open File
+          </button>
+          <button class="upload-btn" onclick="showUrlInput()">
+            🔗 From URL
+          </button>
+          <button class="upload-btn" onclick="showTextPaste()">
+            📋 Paste Text
+          </button>
+        </div>
+        <input type="file" id="file-input" accept=".pdf,.epub" onchange="handleFileSelect(event)">
+        <div class="url-input-area" id="url-input-area">
+          <div class="url-input-row">
+            <input type="text" id="url-input" placeholder="https://example.com/article…" onkeydown="if(event.key==='Enter')fetchFromURL()">
+            <button class="btn btn-accent" onclick="fetchFromURL()">Fetch →</button>
+          </div>
+          <div class="url-status" id="url-status"></div>
+          <div class="url-fallback" id="url-fallback">
+            <p>⚠ Couldn't fetch the article automatically (CORS restriction). Open the URL in your browser, select all text (Ctrl+A), copy it, and paste below:</p>
+            <textarea id="url-fallback-paste" placeholder="Paste the article text here…"></textarea>
+            <button class="btn btn-accent" onclick="loadUrlFallbackText()" style="width:100%;justify-content:center;">Start Reading →</button>
+          </div>
+        </div>
+        <div class="text-paste-area" id="text-paste">
+          <textarea id="paste-input" placeholder="Paste your article or text here…"></textarea>
+          <button class="btn btn-accent" onclick="loadPastedText()" style="width:100%;justify-content:center;">Start Reading →</button>
+        </div>
+      </div>
+
+      <!-- RSVP Screen -->
+      <div id="rsvp-screen">
+        <div class="rsvp-display" id="rsvp-display">
+          <div class="rsvp-focus-container">
+            <div class="rsvp-guide">
+              <div class="rsvp-word-container" id="rsvp-word">
+                <span class="rsvp-word">Ready</span>
+              </div>
+            </div>
+            <div class="peek-container hidden" id="peek-container"></div>
+          </div>
+        </div>
+
+        <div class="controls-bar">
+          <!-- Progress -->
+          <div class="controls-row">
+            <div class="progress-container">
+              <div class="progress-bar-track" id="progress-track" onclick="scrubProgress(event)">
+                <div class="progress-bar-fill" id="progress-fill" style="width:0%"></div>
+              </div>
+              <div class="progress-info">
+                <span id="progress-current">0 / 0</span>
+                <span id="progress-time">~0m remaining</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Playback -->
+          <div class="controls-row">
+            <button class="skip-btn" onclick="skipSentence(-1)" data-tooltip="Prev sentence">⏮</button>
+            <button class="skip-btn" onclick="skipWords(-10)" data-tooltip="-10 words">◀◀</button>
+            <button class="play-btn" id="play-btn" onclick="togglePlay()">▶</button>
+            <button class="skip-btn" onclick="skipWords(10)" data-tooltip="+10 words">▶▶</button>
+            <button class="skip-btn" onclick="skipSentence(1)" data-tooltip="Next sentence">⏭</button>
+          </div>
+
+          <!-- WPM Slider -->
+          <div class="controls-row">
+            <div class="wpm-slider-row">
+              <button class="wpm-btn" onclick="adjustWPM(-25)">−</button>
+              <input type="range" id="wpm-slider" min="100" max="1000" value="350" step="25" oninput="setWPM(this.value)">
+              <button class="wpm-btn" onclick="adjustWPM(25)">+</button>
+              <div class="wpm-label" id="wpm-display">350 wpm</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+// ===== STATE =====
+const S = {
+  words: [],
+  chapters: [],      // [{title, startIndex}]
+  currentIndex: 0,
+  wpm: 350,
+  playing: false,
+  timer: null,
+  fileName: '',
+  peekMode: 'words', // 'words' | 'sentence' | 'off'
+  totalWords: 0,
+};
+
+// ===== PDF.js Worker =====
+if (window.pdfjsLib) {
+  pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+}
+
+// ===== THEME =====
+function toggleTheme() {
+  const body = document.body;
+  const current = body.getAttribute('data-theme');
+  const next = current === 'dark' ? 'light' : 'dark';
+  body.setAttribute('data-theme', next);
+  localStorage.setItem('flashread-theme', next);
+}
+
+(function initTheme() {
+  const saved = localStorage.getItem('flashread-theme');
+  if (saved) document.body.setAttribute('data-theme', saved);
+})();
+
+// ===== SIDEBAR =====
+function toggleSidebar() {
+  const sb = document.getElementById('sidebar');
+  const ov = document.getElementById('mobile-overlay');
+  const isMobile = window.innerWidth <= 768;
+
+  if (isMobile) {
+    sb.classList.toggle('mobile-open');
+    ov.classList.toggle('visible');
+  } else {
+    sb.classList.toggle('collapsed');
+  }
+}
+
+// ===== FILE HANDLING =====
+// Drag and drop
+const uploadScreen = document.getElementById('upload-screen');
+const uploadIcon = document.getElementById('upload-icon');
+
+document.body.addEventListener('dragover', e => { e.preventDefault(); uploadIcon.classList.add('dragover'); });
+document.body.addEventListener('dragleave', e => { uploadIcon.classList.remove('dragover'); });
+document.body.addEventListener('drop', e => {
+  e.preventDefault();
+  uploadIcon.classList.remove('dragover');
+  if (e.dataTransfer.files.length) processFile(e.dataTransfer.files[0]);
+});
+
+function handleFileSelect(e) {
+  if (e.target.files.length) processFile(e.target.files[0]);
+}
+
+function showTextPaste() {
+  document.getElementById('text-paste').classList.toggle('visible');
+  document.getElementById('url-input-area').classList.remove('visible');
+}
+
+function showUrlInput() {
+  document.getElementById('url-input-area').classList.toggle('visible');
+  document.getElementById('text-paste').classList.remove('visible');
+  // Reset state
+  document.getElementById('url-status').classList.remove('visible');
+  document.getElementById('url-fallback').classList.remove('visible');
+  setTimeout(() => document.getElementById('url-input').focus(), 100);
+}
+
+function setUrlStatus(msg, isError) {
+  const el = document.getElementById('url-status');
+  el.textContent = msg;
+  el.classList.add('visible');
+  el.classList.toggle('error', !!isError);
+}
+
+function loadUrlFallbackText() {
+  const text = document.getElementById('url-fallback-paste').value.trim();
+  if (!text) return;
+  const url = document.getElementById('url-input').value.trim();
+  S.fileName = extractDomain(url) || 'Pasted Article';
+  processText(text);
+}
+
+function extractDomain(url) {
+  try { return new URL(url).hostname.replace('www.', ''); } catch { return ''; }
+}
+
+// Readability-style extraction (works with or without the Readability lib)
+function extractArticleText(html, url) {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(html, 'text/html');
+
+  // Fix relative URLs for base
+  try {
+    const base = doc.createElement('base');
+    base.href = url;
+    doc.head.prepend(base);
+  } catch(e) {}
+
+  // Remove scripts, styles, nav, footer, sidebar, ads
+  const removeSelectors = [
+    'script', 'style', 'noscript', 'iframe', 'nav', 'footer', 'header',
+    '.sidebar', '.nav', '.menu', '.footer', '.header', '.ad', '.ads',
+    '.advertisement', '.social', '.share', '.comments', '.comment',
+    '.related', '.recommended', '[role="navigation"]', '[role="banner"]',
+    '[role="complementary"]', '[aria-hidden="true"]'
+  ];
+  removeSelectors.forEach(sel => {
+    doc.querySelectorAll(sel).forEach(el => el.remove());
+  });
+
+  // Try Mozilla Readability if available
+  if (typeof Readability !== 'undefined') {
+    try {
+      const cloned = doc.cloneNode(true);
+      const article = new Readability(cloned).parse();
+      if (article && article.textContent && article.textContent.trim().length > 200) {
+        return {
+          title: article.title || extractDomain(url),
+          text: article.textContent.trim()
+        };
+      }
+    } catch(e) {
+      console.warn('Readability failed, falling back to manual extraction:', e);
+    }
+  }
+
+  // Manual fallback: try to find article/main content
+  const articleEl = doc.querySelector('article') || doc.querySelector('[role="main"]') || doc.querySelector('main') || doc.querySelector('.post-content') || doc.querySelector('.article-body') || doc.querySelector('.entry-content') || doc.querySelector('.content') || doc.body;
+
+  // Get title
+  const titleEl = doc.querySelector('h1') || doc.querySelector('title');
+  const title = titleEl?.textContent?.trim() || extractDomain(url);
+
+  const text = (articleEl?.textContent || '').replace(/\s+/g, ' ').trim();
+  return { title, text };
+}
+
+// CORS proxy list — try multiple, fall back gracefully
+const CORS_PROXIES = [
+  url => `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`,
+  url => `https://corsproxy.io/?${encodeURIComponent(url)}`,
+  url => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(url)}`
+];
+
+async function fetchFromURL() {
+  const urlInput = document.getElementById('url-input');
+  let url = urlInput.value.trim();
+  if (!url) return;
+
+  // Add https if missing
+  if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+  urlInput.value = url;
+
+  // Validate URL
+  try { new URL(url); } catch {
+    setUrlStatus('Invalid URL. Please enter a valid web address.', true);
+    return;
+  }
+
+  setUrlStatus('Fetching article…');
+  document.getElementById('url-fallback').classList.remove('visible');
+
+  let html = null;
+
+  // Try each CORS proxy
+  for (let i = 0; i < CORS_PROXIES.length; i++) {
+    const proxyUrl = CORS_PROXIES[i](url);
+    setUrlStatus(`Fetching via proxy ${i + 1} of ${CORS_PROXIES.length}…`);
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 12000);
+      const resp = await fetch(proxyUrl, { signal: controller.signal });
+      clearTimeout(timeoutId);
+      if (resp.ok) {
+        const contentType = resp.headers.get('content-type') || '';
+        if (contentType.includes('application/pdf')) {
+          setUrlStatus('This URL points to a PDF. Please download it and use "Open File" instead.', true);
+          return;
+        }
+        html = await resp.text();
+        if (html && html.trim().length > 100) break;
+        html = null;
+      }
+    } catch(e) {
+      console.warn(`Proxy ${i + 1} failed:`, e);
+    }
+  }
+
+  if (!html) {
+    setUrlStatus('Could not fetch the article — the site may block external access.', true);
+    document.getElementById('url-fallback').classList.add('visible');
+    return;
+  }
+
+  // Extract article text
+  setUrlStatus('Extracting article content…');
+  try {
+    const result = extractArticleText(html, url);
+    if (!result.text || result.text.length < 50) {
+      setUrlStatus('Fetched the page but could not extract meaningful text.', true);
+      document.getElementById('url-fallback').classList.add('visible');
+      return;
+    }
+
+    S.fileName = result.title || extractDomain(url);
+    setUrlStatus('');
+    processText(result.text);
+  } catch(e) {
+    console.error('Extraction error:', e);
+    setUrlStatus('Error extracting text from the page.', true);
+    document.getElementById('url-fallback').classList.add('visible');
+  }
+}
+
+function loadPastedText() {
+  const text = document.getElementById('paste-input').value.trim();
+  if (!text) return;
+  S.fileName = 'Pasted Text';
+  processText(text);
+}
+
+async function processFile(file) {
+  const ext = file.name.split('.').pop().toLowerCase();
+  S.fileName = file.name;
+  showLoading(true);
+
+  try {
+    if (ext === 'pdf') {
+      await parsePDF(file);
+    } else if (ext === 'epub') {
+      await parseEPUB(file);
+    } else {
+      alert('Unsupported file type. Please use PDF or EPUB.');
+      showLoading(false);
+      return;
+    }
+  } catch (err) {
+    console.error(err);
+    alert('Error parsing file: ' + err.message);
+    showLoading(false);
+  }
+}
+
+// === PDF Parser ===
+async function parsePDF(file) {
+  setLoadingText('Extracting PDF text…');
+  const arrayBuffer = await file.arrayBuffer();
+  const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+  let fullText = '';
+
+  for (let i = 1; i <= pdf.numPages; i++) {
+    setLoadingText(`Reading page ${i} of ${pdf.numPages}…`);
+    const page = await pdf.getPage(i);
+    const content = await page.getTextContent();
+
+    // Sort items by y-position (top to bottom) then x-position
+    const items = content.items.slice().sort((a, b) => {
+      const dy = b.transform[5] - a.transform[5];
+      if (Math.abs(dy) > 5) return dy;
+      return a.transform[4] - b.transform[4];
+    });
+
+    let lastY = null;
+    let pageText = '';
+    for (const item of items) {
+      const y = Math.round(item.transform[5]);
+      if (lastY !== null && Math.abs(y - lastY) > 5) {
+        pageText += '\n';
+      }
+      pageText += item.str + ' ';
+      lastY = y;
+    }
+
+    fullText += pageText + '\n\n';
+  }
+
+  processText(fullText);
+}
+
+// === EPUB Parser ===
+async function parseEPUB(file) {
+  setLoadingText('Unzipping EPUB…');
+  const arrayBuffer = await file.arrayBuffer();
+  const zip = await JSZip.loadAsync(arrayBuffer);
+
+  // Find container.xml to get OPF location
+  const containerXml = await zip.file('META-INF/container.xml')?.async('string');
+  if (!containerXml) throw new Error('Invalid EPUB: missing container.xml');
+
+  const parser = new DOMParser();
+  const containerDoc = parser.parseFromString(containerXml, 'text/xml');
+  const opfPath = containerDoc.querySelector('rootfile')?.getAttribute('full-path');
+  if (!opfPath) throw new Error('Invalid EPUB: no OPF path');
+
+  const opfDir = opfPath.substring(0, opfPath.lastIndexOf('/') + 1);
+  const opfXml = await zip.file(opfPath)?.async('string');
+  if (!opfXml) throw new Error('Invalid EPUB: cannot read OPF');
+
+  const opfDoc = parser.parseFromString(opfXml, 'text/xml');
+
+  // Build spine order
+  const manifest = {};
+  opfDoc.querySelectorAll('manifest item').forEach(item => {
+    manifest[item.getAttribute('id')] = item.getAttribute('href');
+  });
+
+  const spineRefs = [];
+  opfDoc.querySelectorAll('spine itemref').forEach(ref => {
+    spineRefs.push(ref.getAttribute('idref'));
+  });
+
+  // Extract chapters
+  const chapters = [];
+  let allWords = [];
+
+  for (let i = 0; i < spineRefs.length; i++) {
+    const href = manifest[spineRefs[i]];
+    if (!href) continue;
+
+    const fullPath = opfDir + href;
+    const htmlContent = await zip.file(fullPath)?.async('string');
+    if (!htmlContent) continue;
+
+    setLoadingText(`Parsing chapter ${i + 1} of ${spineRefs.length}…`);
+
+    const doc = parser.parseFromString(htmlContent, 'text/html');
+    const text = (doc.body?.textContent || '').trim();
+    if (!text || text.length < 20) continue;
+
+    // Try to get chapter title
+    const heading = doc.querySelector('h1, h2, h3, title');
+    let title = heading?.textContent?.trim() || `Chapter ${chapters.length + 1}`;
+    if (title.length > 50) title = title.substring(0, 47) + '…';
+
+    const words = tokenize(text);
+    if (words.length < 5) continue;
+
+    chapters.push({ title, startIndex: allWords.length });
+    allWords = allWords.concat(words);
+  }
+
+  S.chapters = chapters;
+  S.words = allWords;
+  S.totalWords = allWords.length;
+  finishLoading();
+}
+
+// ===== TEXT PROCESSING =====
+function tokenize(text) {
+  return text
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter(w => w.length > 0);
+}
+
+function processText(text) {
+  // Try to split into chapters via common patterns
+  const chapterRegex = /^(chapter\s+\d+|part\s+\d+|section\s+\d+|#{1,3}\s+.+)/gim;
+  const lines = text.split('\n');
+  const chapters = [];
+  let allWords = [];
+  let buffer = '';
+  let currentTitle = 'Full Text';
+
+  for (const line of lines) {
+    const match = line.match(/^(chapter\s+\d+.*|part\s+\d+.*|#{1,3}\s+.+)/i);
+    if (match && buffer.trim().length > 100) {
+      const words = tokenize(buffer);
+      if (words.length > 5) {
+        chapters.push({ title: currentTitle, startIndex: allWords.length });
+        allWords = allWords.concat(words);
+      }
+      buffer = '';
+      currentTitle = match[1].replace(/^#+\s*/, '').trim();
+      if (currentTitle.length > 50) currentTitle = currentTitle.substring(0, 47) + '…';
+    }
+    buffer += line + ' ';
+  }
+
+  // Last chunk
+  const lastWords = tokenize(buffer);
+  if (lastWords.length > 0) {
+    chapters.push({ title: currentTitle, startIndex: allWords.length });
+    allWords = allWords.concat(lastWords);
+  }
+
+  if (chapters.length === 0) {
+    chapters.push({ title: 'Full Text', startIndex: 0 });
+    allWords = tokenize(text);
+  }
+
+  S.chapters = chapters;
+  S.words = allWords;
+  S.totalWords = allWords.length;
+  finishLoading();
+}
+
+// ===== ORP (Optimal Recognition Point) =====
+function getORP(word) {
+  // Clean word for length calc
+  const clean = word.replace(/[^a-zA-Z0-9\u00C0-\u024F]/g, '');
+  const len = clean.length || word.length;
+
+  let orpPos;
+  if (len <= 1) orpPos = 0;
+  else if (len <= 5) orpPos = 1;
+  else if (len <= 9) orpPos = 2;
+  else if (len <= 13) orpPos = 3;
+  else orpPos = 4;
+
+  // Map back to original word position
+  let charCount = 0;
+  for (let i = 0; i < word.length; i++) {
+    if (/[a-zA-Z0-9\u00C0-\u024F]/.test(word[i])) {
+      if (charCount === orpPos) return i;
+      charCount++;
+    }
+  }
+  return Math.min(orpPos, word.length - 1);
+}
+
+function renderWord(word) {
+  if (!word) return '<span class="rsvp-word" style="opacity:0.3">—</span>';
+
+  const orpIdx = getORP(word);
+  const before = word.substring(0, orpIdx);
+  const orp = word[orpIdx] || '';
+  const after = word.substring(orpIdx + 1);
+
+  return `<span class="rsvp-word"><span class="before-orp">${escapeHTML(before)}</span><span class="orp-char">${escapeHTML(orp)}</span><span class="after-orp">${escapeHTML(after)}</span></span>`;
+}
+
+function escapeHTML(str) {
+  return str.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+// ===== SMART PAUSE =====
+function getWordDelay(word, baseMs) {
+  if (!word) return baseMs;
+
+  const len = word.replace(/[^a-zA-Z]/g, '').length;
+  let multiplier = 1;
+
+  // Long words
+  if (len > 8) multiplier += 0.3;
+  else if (len > 6) multiplier += 0.15;
+
+  // Punctuation pauses
+  if (/[.!?]$/.test(word)) multiplier += 0.6;       // sentence end
+  else if (/[;:]$/.test(word)) multiplier += 0.35;   // semi-colon
+  else if (/[,]$/.test(word)) multiplier += 0.2;     // comma
+  else if (/[—–\-]$/.test(word)) multiplier += 0.15; // dash
+
+  // Opening quotes / parens = slight pause
+  if (/^["'""''(]/.test(word)) multiplier += 0.1;
+
+  return Math.round(baseMs * multiplier);
+}
+
+// ===== PEEK MODE =====
+function updatePeek() {
+  const container = document.getElementById('peek-container');
+  if (S.peekMode === 'off') {
+    container.classList.add('hidden');
+    return;
+  }
+  container.classList.remove('hidden');
+
+  if (S.peekMode === 'words') {
+    // ±3 words
+    const start = Math.max(0, S.currentIndex - 3);
+    const end = Math.min(S.words.length, S.currentIndex + 4);
+    let html = '';
+    for (let i = start; i < end; i++) {
+      if (i === S.currentIndex) html += `<span class="peek-current">${escapeHTML(S.words[i])}</span> `;
+      else html += `${escapeHTML(S.words[i])} `;
+    }
+    container.innerHTML = html;
+  } else {
+    // Full sentence
+    const sentStart = findSentenceBound(S.currentIndex, -1);
+    const sentEnd = findSentenceBound(S.currentIndex, 1);
+    let html = '';
+    for (let i = sentStart; i <= sentEnd; i++) {
+      if (i === S.currentIndex) html += `<span class="peek-current">${escapeHTML(S.words[i])}</span> `;
+      else html += `${escapeHTML(S.words[i])} `;
+    }
+    container.innerHTML = html;
+  }
+}
+
+function setPeekMode(mode) {
+  S.peekMode = mode;
+  document.querySelectorAll('.peek-tab').forEach(t => {
+    t.classList.toggle('active', t.dataset.peek === mode);
+  });
+  updatePeek();
+}
+
+// ===== PLAYBACK =====
+function togglePlay() {
+  if (S.playing) pause(); else play();
+}
+
+function play() {
+  if (S.words.length === 0) return;
+  if (S.currentIndex >= S.words.length) S.currentIndex = 0;
+  S.playing = true;
+  document.getElementById('play-btn').textContent = '⏸';
+  tick();
+}
+
+function pause() {
+  S.playing = false;
+  clearTimeout(S.timer);
+  document.getElementById('play-btn').textContent = '▶';
+  savePosition();
+}
+
+function tick() {
+  if (!S.playing || S.currentIndex >= S.words.length) {
+    pause();
+    return;
+  }
+
+  displayWord(S.currentIndex);
+  const baseMs = 60000 / S.wpm;
+  const delay = getWordDelay(S.words[S.currentIndex], baseMs);
+  S.currentIndex++;
+  updateProgress();
+  updatePeek();
+
+  S.timer = setTimeout(tick, delay);
+}
+
+function displayWord(idx) {
+  const word = S.words[idx] || '';
+  document.getElementById('rsvp-word').innerHTML = renderWord(word);
+}
+
+// ===== NAVIGATION =====
+function skipWords(n) {
+  S.currentIndex = Math.max(0, Math.min(S.words.length - 1, S.currentIndex + n));
+  displayWord(S.currentIndex);
+  updateProgress();
+  updatePeek();
+  savePosition();
+}
+
+function findSentenceBound(fromIdx, direction) {
+  let i = fromIdx;
+  if (direction < 0) {
+    i--;
+    while (i > 0 && !/[.!?]$/.test(S.words[i])) i--;
+    return i + 1;
+  } else {
+    while (i < S.words.length - 1 && !/[.!?]$/.test(S.words[i])) i++;
+    return i;
+  }
+}
+
+function skipSentence(direction) {
+  if (direction < 0) {
+    // Go to start of current sentence, then prev
+    let start = findSentenceBound(S.currentIndex, -1);
+    if (start === S.currentIndex && start > 0) {
+      start = findSentenceBound(start - 1, -1);
+    }
+    S.currentIndex = Math.max(0, start);
+  } else {
+    const end = findSentenceBound(S.currentIndex, 1);
+    S.currentIndex = Math.min(S.words.length - 1, end + 1);
+  }
+  displayWord(S.currentIndex);
+  updateProgress();
+  updatePeek();
+  savePosition();
+}
+
+function jumpToChapter(idx) {
+  if (idx < 0 || idx >= S.chapters.length) return;
+  S.currentIndex = S.chapters[idx].startIndex;
+  displayWord(S.currentIndex);
+  updateProgress();
+  updatePeek();
+  updateActiveChapter();
+  savePosition();
+
+  // Close sidebar on mobile
+  if (window.innerWidth <= 768) toggleSidebar();
+}
+
+function scrubProgress(e) {
+  const track = document.getElementById('progress-track');
+  const rect = track.getBoundingClientRect();
+  const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+  S.currentIndex = Math.round(pct * (S.words.length - 1));
+  displayWord(S.currentIndex);
+  updateProgress();
+  updatePeek();
+  savePosition();
+}
+
+// ===== WPM =====
+function setWPM(val) {
+  S.wpm = parseInt(val);
+  document.getElementById('wpm-slider').value = val;
+  document.getElementById('wpm-display').textContent = val + ' wpm';
+  localStorage.setItem('flashread-wpm', val);
+}
+
+function adjustWPM(delta) {
+  const newVal = Math.max(100, Math.min(1000, S.wpm + delta));
+  setWPM(newVal);
+}
+
+(function initWPM() {
+  const saved = localStorage.getItem('flashread-wpm');
+  if (saved) setWPM(saved);
+})();
+
+// ===== PROGRESS =====
+function updateProgress() {
+  const pct = S.totalWords > 0 ? (S.currentIndex / S.totalWords) * 100 : 0;
+  document.getElementById('progress-fill').style.width = pct + '%';
+  document.getElementById('progress-current').textContent = `${S.currentIndex} / ${S.totalWords}`;
+
+  const remaining = S.totalWords - S.currentIndex;
+  const mins = Math.round(remaining / S.wpm);
+  document.getElementById('progress-time').textContent = `~${mins}m remaining`;
+
+  updateActiveChapter();
+}
+
+function updateActiveChapter() {
+  const items = document.querySelectorAll('.chapter-item');
+  let activeIdx = 0;
+  for (let i = S.chapters.length - 1; i >= 0; i--) {
+    if (S.currentIndex >= S.chapters[i].startIndex) { activeIdx = i; break; }
+  }
+  items.forEach((el, i) => el.classList.toggle('active', i === activeIdx));
+}
+
+// ===== CHAPTERS =====
+function buildChapterList() {
+  const list = document.getElementById('chapter-list');
+  list.innerHTML = '';
+  S.chapters.forEach((ch, i) => {
+    const li = document.createElement('li');
+    li.className = 'chapter-item' + (i === 0 ? ' active' : '');
+    li.textContent = ch.title;
+    li.onclick = () => jumpToChapter(i);
+    list.appendChild(li);
+  });
+}
+
+// ===== PERSISTENCE =====
+function getSaveKey() {
+  return 'flashread-pos-' + S.fileName.replace(/[^a-z0-9]/gi, '_').toLowerCase();
+}
+
+function savePosition() {
+  try {
+    localStorage.setItem(getSaveKey(), JSON.stringify({
+      index: S.currentIndex,
+      wpm: S.wpm,
+      timestamp: Date.now()
+    }));
+  } catch(e) {}
+}
+
+function restorePosition() {
+  try {
+    const data = JSON.parse(localStorage.getItem(getSaveKey()));
+    if (data && data.index > 0 && data.index < S.totalWords) {
+      S.currentIndex = data.index;
+      if (data.wpm) setWPM(data.wpm);
+      return true;
+    }
+  } catch(e) {}
+  return false;
+}
+
+// ===== UI TRANSITIONS =====
+function showLoading(show) {
+  document.getElementById('loading').classList.toggle('visible', show);
+}
+
+function setLoadingText(text) {
+  document.getElementById('loading-text').textContent = text;
+}
+
+function finishLoading() {
+  buildChapterList();
+
+  document.getElementById('stat-words').textContent = S.totalWords.toLocaleString();
+  const etaMins = Math.round(S.totalWords / S.wpm);
+  document.getElementById('stat-eta').textContent = etaMins + 'm';
+
+  const resumed = restorePosition();
+
+  document.getElementById('file-name').textContent = S.fileName;
+  document.getElementById('upload-screen').classList.add('hidden');
+  document.getElementById('rsvp-screen').classList.add('visible');
+  document.getElementById('reset-btn').style.display = 'flex';
+  document.getElementById('peek-tabs').style.display = 'flex';
+
+  displayWord(S.currentIndex);
+  updateProgress();
+  updatePeek();
+
+  showLoading(false);
+
+  if (resumed) {
+    document.getElementById('rsvp-word').innerHTML = '<span class="rsvp-word" style="font-size:0.4em;color:var(--text-secondary)">Resumed — press play</span>';
+  }
+}
+
+function resetReader() {
+  pause();
+  S.words = [];
+  S.chapters = [];
+  S.currentIndex = 0;
+  S.totalWords = 0;
+  S.fileName = '';
+
+  document.getElementById('upload-screen').classList.remove('hidden');
+  document.getElementById('rsvp-screen').classList.remove('visible');
+  document.getElementById('reset-btn').style.display = 'none';
+  document.getElementById('peek-tabs').style.display = 'none';
+  document.getElementById('file-name').textContent = 'FlashRead';
+  document.getElementById('file-input').value = '';
+  document.getElementById('paste-input').value = '';
+  document.getElementById('text-paste').classList.remove('visible');
+  document.getElementById('url-input-area').classList.remove('visible');
+  document.getElementById('url-input').value = '';
+  document.getElementById('url-status').classList.remove('visible');
+  document.getElementById('url-fallback').classList.remove('visible');
+  document.getElementById('url-fallback-paste').value = '';
+  document.getElementById('chapter-list').innerHTML = '';
+}
+
+// ===== KEYBOARD SHORTCUTS =====
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT') return;
+
+  switch(e.code) {
+    case 'Space':
+      e.preventDefault();
+      togglePlay();
+      break;
+    case 'ArrowLeft':
+      e.preventDefault();
+      if (e.shiftKey) skipSentence(-1);
+      else skipWords(-5);
+      break;
+    case 'ArrowRight':
+      e.preventDefault();
+      if (e.shiftKey) skipSentence(1);
+      else skipWords(5);
+      break;
+    case 'ArrowUp':
+      e.preventDefault();
+      adjustWPM(25);
+      break;
+    case 'ArrowDown':
+      e.preventDefault();
+      adjustWPM(-25);
+      break;
+    case 'KeyP':
+      const modes = ['words', 'sentence', 'off'];
+      const curIdx = modes.indexOf(S.peekMode);
+      setPeekMode(modes[(curIdx + 1) % modes.length]);
+      break;
+  }
+});
+
+// Tap-to-pause on mobile (on the rsvp display area)
+document.getElementById('rsvp-display')?.addEventListener('click', e => {
+  if (e.target.closest('.controls-bar') || e.target.closest('button')) return;
+  // Only on mobile
+  if (window.innerWidth <= 768 && S.playing) {
+    pause();
+  }
+});
+
+// ===== TOUCH SWIPE for mobile sentence skip =====
+let touchStartX = 0;
+document.getElementById('rsvp-display')?.addEventListener('touchstart', e => {
+  touchStartX = e.touches[0].clientX;
+}, { passive: true });
+
+document.getElementById('rsvp-display')?.addEventListener('touchend', e => {
+  const dx = e.changedTouches[0].clientX - touchStartX;
+  if (Math.abs(dx) > 60) {
+    if (dx > 0) skipSentence(-1);
+    else skipSentence(1);
+  }
+}, { passive: true });
+</script>
+</body>
+</html>
